@@ -1,0 +1,10 @@
+{
+  "schemaVersion": 1,
+  "id": "matelink",
+  "version": "${version}",
+  "name": "MateLink",
+  "description": "Share health and coordinates with teammates using a code.",
+  "environment": "client",
+  "entrypoints": { "client": ["matelink.MateLink"] },
+  "depends": { "fabricloader": ">=0.19.3", "minecraft": "${range}", "fabric-api": "*" }
+}

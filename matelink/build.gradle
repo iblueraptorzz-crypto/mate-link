@@ -1,0 +1,28 @@
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.17-SNAPSHOT' apply false
+    id 'net.fabricmc.fabric-loom-remap' version '1.17-SNAPSHOT' apply false
+}
+// Pick the version with -Pmc=1.21.11, -Pmc=26.1.2 or -Pmc=26.2
+def mc = findProperty('mc') ?: '26.2'
+def old = mc.startsWith('1.')
+def api = ['1.21.11': '0.141.7+1.21.11', '26.1.2': '0.155.5+26.1.2', '26.2': '0.161.2+26.2'][mc]
+def range = ['1.21.11': '1.21.11', '26.1.2': '>=26.1 <26.2', '26.2': '~26.2'][mc]
+apply plugin: old ? 'net.fabricmc.fabric-loom-remap' : 'net.fabricmc.fabric-loom'
+
+version = "1.0.0+${mc}"
+base.archivesName = 'matelink'
+
+dependencies {
+    minecraft "com.mojang:minecraft:${mc}"
+    if (old) mappings loom.officialMojangMappings()
+    def conf = old ? 'modImplementation' : 'implementation'
+    add(conf, 'net.fabricmc:fabric-loader:0.19.3')
+    add(conf, "net.fabricmc.fabric-api:fabric-api:${api}")
+}
+sourceSets.main.java.srcDir(old ? 'compat/old' : 'compat/new')
+processResources {
+    inputs.property 'range', range
+    inputs.property 'version', project.version
+    filesMatching('fabric.mod.json') { expand(range: range, version: project.version) }
+}
+tasks.withType(JavaCompile).configureEach { options.release = old ? 21 : 25 }
