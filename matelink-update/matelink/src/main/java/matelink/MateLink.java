@@ -18,6 +18,7 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.phys.Vec3;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 
@@ -36,12 +37,13 @@ public class MateLink implements ClientModInitializer {
     private final Path file = FabricLoader.getInstance().getConfigDir().resolve("matelink.txt");
     static boolean glow = false, armorAlert = true;
     private static final Path settingsFile = FabricLoader.getInstance().getConfigDir().resolve("matelink-settings.txt");
+    private final Path posFile = FabricLoader.getInstance().getConfigDir().resolve("matelink-hud.txt");
     private Relay relay;
     private String code;
     private int ticks;
-    private final Path posFile = FabricLoader.getInstance().getConfigDir().resolve("matelink-hud.txt");
     private int hudX = 5, hudY = 5, hudW, hudH, grabX, grabY;
-    private boolean chatOpen, dragging;
+    private int alertX = 5, alertY = 60, alertW, alertH, dragging;
+    private boolean chatOpen;
 
     @Override
     public void onInitializeClient() {
@@ -56,6 +58,10 @@ public class MateLink implements ClientModInitializer {
                 String[] pos = Files.readString(posFile).trim().split(",");
                 hudX = Integer.parseInt(pos[0]);
                 hudY = Integer.parseInt(pos[1]);
+                if (pos.length > 3) {
+                    alertX = Integer.parseInt(pos[2]);
+                    alertY = Integer.parseInt(pos[3]);
+                }
             }
         } catch (Exception e) {
             System.err.println("MateLink could not load HUD position: " + e);
@@ -87,12 +93,19 @@ public class MateLink implements ClientModInitializer {
                 drop();
             });
             ScreenMouseEvents.allowMouseClick(screen).register((current, click) -> {
-                if (relay == null || click.button() != 0
-                    || click.x() < hudX || click.x() > hudX + hudW
-                    || click.y() < hudY || click.y() > hudY + hudH) return true;
-                dragging = true;
-                grabX = (int) click.x() - hudX;
-                grabY = (int) click.y() - hudY;
+                if (relay == null || click.button() != 0) return true;
+                double x = click.x(), y = click.y();
+                if (x >= hudX && x <= hudX + hudW && y >= hudY && y <= hudY + hudH) {
+                    dragging = 1;
+                    grabX = (int) x - hudX;
+                    grabY = (int) y - hudY;
+                } else if (x >= alertX && x <= alertX + alertW && y >= alertY && y <= alertY + alertH) {
+                    dragging = 2;
+                    grabX = (int) x - alertX;
+                    grabY = (int) y - alertY;
+                } else {
+                    return true;
+                }
                 return false;
             });
             ScreenMouseEvents.allowMouseRelease(screen).register((current, click) -> {
@@ -121,53 +134,66 @@ public class MateLink implements ClientModInitializer {
             Minecraft mc = Minecraft.getInstance();
             if (mc.player == null || relay == null) return;
             var window = mc.getWindow();
-            if (dragging) {
-                int mouseX = (int) (mc.mouseHandler.xpos() * window.getGuiScaledWidth() / window.getScreenWidth());
-                int mouseY = (int) (mc.mouseHandler.ypos() * window.getGuiScaledHeight() / window.getScreenHeight());
-                hudX = mouseX - grabX;
-                hudY = mouseY - grabY;
+            int sw = window.getGuiScaledWidth(), sh = window.getGuiScaledHeight();
+            if (dragging != 0) {
+                int x = (int) (mc.mouseHandler.xpos() * sw / window.getScreenWidth()) - grabX;
+                int y = (int) (mc.mouseHandler.ypos() * sh / window.getScreenHeight()) - grabY;
+                if (dragging == 1) { hudX = x; hudY = y; } else { alertX = x; alertY = y; }
             }
-            // keep it on screen
-            hudX = Math.max(0, Math.min(hudX, window.getGuiScaledWidth() - hudW));
-            hudY = Math.max(0, Math.min(hudY, window.getGuiScaledHeight() - hudH));
 
+            String here = server(mc);
+            String dim = mc.level.dimension().identifier().getPath();
+            float partial = delta.getGameTimeDeltaPartialTick(true);
+            Vec3 eye = mc.player.getEyePosition(partial);
+            float yaw = mc.player.getViewYRot(partial);
             List<String> lines = new ArrayList<>();
+            List<String> alerts = new ArrayList<>();
             for (var e : mates.entrySet()) {
                 Mate m = e.getValue();
                 if (System.currentTimeMillis() - m.seen > 5000) continue;
-                lines.add(String.format("%s  %.1f", e.getKey(), m.hp / 2));
-                lines.add(m.server.equals(server(mc))
-                    ? "X: " + m.x + " Y: " + m.y + " Z: " + m.z
-                    : "Different server");
+                boolean same = m.server.equals(here);
+                double bearing = Math.toDegrees(Math.atan2(-(m.x + 0.5 - eye.x), m.z + 0.5 - eye.z));
+                boolean facing = same && m.dim.equals(dim)
+                    && Math.abs(Math.IEEEremainder(bearing - yaw, 360)) < 15;
+                lines.add(String.format("%s  %.1f", e.getKey(), m.hp / 2) + (facing ? " \u00a7a\u2714" : ""));
+                lines.add(same ? "X: " + m.x + " Y: " + m.y + " Z: " + m.z : "Different server");
+                if (!m.armor.equals("-")) {
+                    for (String piece : m.armor.split(",")) {
+                        String[] a = piece.split(":");
+                        alerts.add(e.getKey() + ": " + a[0] + " is at " + a[1] + " durability");
+                    }
+                }
             }
-            // placeholder so there is something to drag before a mate joins
+
+            // placeholders so there is something to drag
             if (lines.isEmpty() && chatOpen) {
                 lines.add("Teammate  10.0");
                 lines.add("X: 0 Y: 0 Z: 0");
             }
+            if (!armorAlert) alerts.clear();
+            else if (alerts.isEmpty() && chatOpen) alerts.add("Teammate: Helmet is at 100 durability");
 
-            if (armorAlert) {
-                List<String> alerts = new ArrayList<>();
-                for (var e : mates.entrySet()) {
-                    Mate m = e.getValue();
-                    if (System.currentTimeMillis() - m.seen > 5000 || m.armor.equals("-")) continue;
-                    alerts.add("! " + e.getKey() + " armour: " + m.armor);
-                }
-                // top left, or under the HUD if the HUD is sitting there
-                int top = !lines.isEmpty() && hudX < 200 && hudY < 5 + alerts.size() * 10
-                    ? hudY + lines.size() * 10 + 4 : 5;
-                for (int i = 0; i < alerts.size(); i++) {
-                    Draw.text(g, mc.font, alerts.get(i), 5, top + i * 10, 0xFFFF5555);
-                }
-            }
-
-            hudW = 0;
+            hudW = width(mc, lines);
             hudH = lines.size() * 10;
+            alertW = width(mc, alerts);
+            alertH = alerts.size() * 10;
+            hudX = Math.max(0, Math.min(hudX, sw - hudW));
+            hudY = Math.max(0, Math.min(hudY, sh - hudH));
+            alertX = Math.max(0, Math.min(alertX, sw - alertW));
+            alertY = Math.max(0, Math.min(alertY, sh - alertH));
             for (int i = 0; i < lines.size(); i++) {
-                hudW = Math.max(hudW, mc.font.width(lines.get(i)));
                 Draw.text(g, mc.font, lines.get(i), hudX, hudY + i * 10, 0xFFFFFFFF);
             }
+            for (int i = 0; i < alerts.size(); i++) {
+                Draw.text(g, mc.font, alerts.get(i), alertX, alertY + i * 10, 0xFFFF5555);
+            }
         });
+    }
+
+    private static int width(Minecraft mc, List<String> lines) {
+        int w = 0;
+        for (String line : lines) w = Math.max(w, mc.font.width(line));
+        return w;
     }
 
     static void saveSettings() {
@@ -191,18 +217,17 @@ public class MateLink implements ClientModInitializer {
         for (int i = 0; i < slots.length; i++) {
             var item = player.getItemBySlot(slots[i]);
             if (item.isDamageableItem() && item.getDamageValue() > 0) {
-                int left = 100 * (item.getMaxDamage() - item.getDamageValue()) / item.getMaxDamage();
-                damaged.add(names[i] + " " + left + "%");
+                damaged.add(names[i] + ":" + (item.getMaxDamage() - item.getDamageValue()));
             }
         }
-        return damaged.isEmpty() ? "-" : String.join(", ", damaged);
+        return damaged.isEmpty() ? "-" : String.join(",", damaged);
     }
 
     private void drop() {
-        if (!dragging) return;
-        dragging = false;
+        if (dragging == 0) return;
+        dragging = 0;
         try {
-            Files.writeString(posFile, hudX + "," + hudY);
+            Files.writeString(posFile, hudX + "," + hudY + "," + alertX + "," + alertY);
         } catch (Exception e) {
             System.err.println("MateLink could not save HUD position: " + e);
         }
