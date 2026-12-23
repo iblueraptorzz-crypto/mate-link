@@ -9,7 +9,7 @@ jobs:
         mc: ['1.21.11', '26.1.2', '26.2']
     defaults:
       run:
-        working-directory: matelink
+        working-directory: matelink-update/matelink
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-java@v4
@@ -23,4 +23,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: matelink-${{ matrix.mc }}
-          path: matelink/build/libs/*.jar
+          path: matelink-update/matelink/build/libs/*.jar
